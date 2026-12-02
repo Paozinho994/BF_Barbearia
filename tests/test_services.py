@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from src import db
 from src.constants import (
@@ -12,6 +13,7 @@ from src.constants import (
     STATUS_CANCELADO,
     STATUS_EM_PROPOSTA,
     STATUS_RECUSADO_CICLO,
+    STATUS_VAGA_RESERVADA,
 )
 from src.models import Agendamentos, HistoricoCacaVagas
 from src.services import agendamentos, whatsapp
@@ -427,12 +429,36 @@ class TestCacaVagas:
         with app.app_context():
             cancelado = criar_agendamento_direto(hora="10:00", barbeiro="barbeiro_1")
             mesmo_dia = criar_agendamento_direto(
-                data=cancelado.data, hora="10:00", barbeiro="barbeiro_1",
+                data=cancelado.data, hora="11:00", barbeiro="barbeiro_1",
                 nome="Mesmo Dia", telemovel="955555555",
             )
             agendamentos.executar_algoritmo_caca_vagas(cancelado.id)
             db.session.refresh(mesmo_dia)
             assert mesmo_dia.status == STATUS_ATIVO
+
+    def test_vaga_fica_reservada_durante_proposta(self, app):
+        """Durante os 30 min de proposta, a vaga cancelada NÃO pode ser marcada."""
+        with app.app_context():
+            cancelado = criar_agendamento_direto(hora="10:00", barbeiro="barbeiro_1")
+            proximo = criar_agendamento_direto(
+                data=proxima_terca(14), hora="10:00", barbeiro="barbeiro_1",
+                nome="Na Fila", telemovel="944444444",
+            )
+            agendamentos.executar_algoritmo_caca_vagas(cancelado.id)
+            db.session.refresh(cancelado)
+            db.session.refresh(proximo)
+
+            assert cancelado.status == STATUS_VAGA_RESERVADA
+            assert proximo.status == STATUS_EM_PROPOSTA
+            assert proximo.vaga_alvo_id == cancelado.id
+
+            # O slot continua ocupado para o público
+            assert agendamentos._horario_ocupado(
+                cancelado.data, "10:00", "barbeiro_1")
+            ag, erro = agendamentos.criar_agendamento_online(dados_online(
+                data=cancelado.data, hora="10:00", barbeiro="barbeiro_1"))
+            assert ag is None
+            assert erro["status"] == 400
 
 
 class TestWebhookCancaVagas:
@@ -499,6 +525,38 @@ class TestWebhookCancaVagas:
             assert cliente.status == STATUS_CANCELADO
             assert HistoricoCacaVagas.query.count() == 1
 
+    def test_confirmacao_usa_vaga_alvo_id_e_nao_a_mais_antiga(self, app):
+        """Com várias vagas canceladas no mesmo horário, usa a vaga_alvo_id certa."""
+        with app.app_context():
+            # Vaga mais antiga (não deve ser escolhida)
+            criar_agendamento_direto(
+                data=proxima_terca(7), hora="10:00", barbeiro="barbeiro_1",
+                status=STATUS_CANCELADO, nome=None, telemovel=None,
+            )
+            # Vaga certa, reservada para este cliente
+            vaga_certa = criar_agendamento_direto(
+                data=proxima_terca(14), hora="10:00", barbeiro="barbeiro_1",
+                status=STATUS_VAGA_RESERVADA, nome=None, telemovel=None,
+            )
+            cliente = criar_agendamento_direto(
+                data=proxima_terca(21), hora="10:00", barbeiro="barbeiro_1",
+                status=STATUS_EM_PROPOSTA, nome="Aceitou", telemovel="912345678",
+                vaga_alvo_id=vaga_certa.id,
+            )
+            token_cliente = cliente.token_cancelamento
+            payload, status = agendamentos.processar_resposta_canca_vagas(
+                self._payload("SIM")
+            )
+            assert status == 200
+            db.session.refresh(vaga_certa)
+            db.session.refresh(cliente)
+            assert vaga_certa.status == STATUS_ATIVO
+            assert vaga_certa.nome == "Aceitou"
+            assert cliente.status == STATUS_CANCELADO
+            # O token do cliente passa a resolver o novo agendamento
+            assert agendamentos.buscar_por_token_cancelamento(
+                token_cliente).id == vaga_certa.id
+
 
 class TestTimeoutCacaVagas:
     def test_cliente_em_proposta_vira_recusado(self, app):
@@ -526,6 +584,25 @@ class TestTimeoutCacaVagas:
     def test_cliente_inexistente_nao_falha(self, app):
         with app.app_context():
             agendamentos.verificar_timeout_caca_vagas(99999, 0, app)  # não deve levantar
+
+    def test_timeout_liberta_vaga_reservada_sem_candidatos(self, app):
+        """Se ninguém mais estiver na fila, a vaga reservada volta a ficar livre."""
+        with app.app_context():
+            vaga = criar_agendamento_direto(
+                data=proxima_terca(7), status=STATUS_VAGA_RESERVADA,
+                nome=None, telemovel=None,
+            )
+            cliente = criar_agendamento_direto(
+                data=proxima_terca(14), hora="10:00", barbeiro="barbeiro_1",
+                status=STATUS_EM_PROPOSTA, vaga_alvo_id=vaga.id,
+            )
+            agendamentos.verificar_timeout_caca_vagas(cliente.id, vaga.id, app)
+            db.session.refresh(vaga)
+            db.session.refresh(cliente)
+            assert cliente.status == STATUS_RECUSADO_CICLO
+            assert vaga.status == STATUS_CANCELADO
+            assert not agendamentos._horario_ocupado(
+                vaga.data, vaga.hora, vaga.barbeiro)
 
 
 # ---------------------------------------------------------------------------
@@ -625,3 +702,50 @@ class TestRotasCliente:
         resp = client.get(f"/verificar-disponibilidade?data={data}&barbeiro=barbeiro_1")
         assert resp.status_code == 200
         assert isinstance(resp.get_json(), list)
+
+
+# ---------------------------------------------------------------------------
+# Constraint única de slot (proteção contra race condition)
+# ---------------------------------------------------------------------------
+
+class TestConstraintSlotUnico:
+    def test_segundo_ativo_no_mesmo_slot_e_rejeitado_pela_bd(self, app):
+        """Simula a race condition: dois INSERTs ativos no mesmo slot."""
+        with app.app_context():
+            criar_agendamento_direto()
+            duplicado = Agendamentos(
+                data=proxima_terca(), barbeiro="barbeiro_1", hora="10:00",
+                nome="Intruso", telemovel="912345679", servico="corte",
+                canal="whatsapp", status=STATUS_ATIVO,
+            )
+            db.session.add(duplicado)
+            with pytest.raises(IntegrityError):
+                db.session.commit()
+            db.session.rollback()
+
+    def test_slot_cancelado_nao_bloqueia_nova_marcacao(self, app):
+        """Um agendamento cancelado não pode impedir uma nova marcação no slot."""
+        with app.app_context():
+            criar_agendamento_direto(status=STATUS_CANCELADO, nome=None, telemovel=None)
+            novo = Agendamentos(
+                data=proxima_terca(), barbeiro="barbeiro_1", hora="10:00",
+                nome="Novo Cliente", telemovel="912345679", servico="corte",
+                canal="whatsapp", status=STATUS_ATIVO,
+            )
+            db.session.add(novo)
+            db.session.commit()  # não deve rebentar
+            assert novo.id is not None
+
+    def test_em_proposta_ocupa_o_slot(self, app):
+        """Status em_proposta também é protegido pela constraint."""
+        with app.app_context():
+            criar_agendamento_direto(status=STATUS_EM_PROPOSTA)
+            duplicado = Agendamentos(
+                data=proxima_terca(), barbeiro="barbeiro_1", hora="10:00",
+                nome="Intruso", telemovel="912345679", servico="corte",
+                canal="whatsapp", status=STATUS_ATIVO,
+            )
+            db.session.add(duplicado)
+            with pytest.raises(IntegrityError):
+                db.session.commit()
+            db.session.rollback()

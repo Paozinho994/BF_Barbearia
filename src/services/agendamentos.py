@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 
 import pytz
 from flask import current_app
+from sqlalchemy.exc import IntegrityError
 
 from src import db, scheduler
 from src.constants import (
@@ -31,6 +32,7 @@ from src.constants import (
     STATUS_EM_PROPOSTA,
     STATUS_OCUPA_VAGA,
     STATUS_RECUSADO_CICLO,
+    STATUS_VAGA_RESERVADA,
     TIMEOUT_CACA_VAGAS_MINUTOS,
 )
 from src.models import Agendamentos, HistoricoCacaVagas
@@ -89,7 +91,12 @@ def criar_agendamento_online(dados: dict):
         status=STATUS_ATIVO,
     )
     db.session.add(agendamento)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # Dois clientes disputaram o mesmo slot em simultâneo: a BD decidiu.
+        db.session.rollback()
+        return None, _erro("Este horário acabou de ser preenchido. Por favor, escolha outra hora.")
 
     whatsapp.disparar_notificacao_inteligente(_dados_notificacao(agendamento), origem="ONLINE")
     return agendamento, None
@@ -267,7 +274,12 @@ def reagendar_agendamento(token: str, dados: dict):
     agendamento.data = data
     agendamento.hora = hora
     agendamento.barbeiro = barbeiro_final
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # Outro cliente ocupou o slot de destino durante o reagendamento.
+        db.session.rollback()
+        return None, _erro("Este horário acabou de ser preenchido. Por favor, escolha outra hora.")
 
     whatsapp.disparar_notificacao_inteligente(
         _dados_notificacao(agendamento), origem="REAGENDAMENTO"
@@ -310,7 +322,13 @@ def criar_marcacao_manual(dados: dict):
         status=STATUS_ATIVO,
     )
     db.session.add(agendamento)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return None, _erro(
+            f"O horário {dados['hora']} para esta data acabou de ser preenchido por outro cliente."
+        )
 
     whatsapp.disparar_notificacao_inteligente(_dados_notificacao(agendamento), origem="MANUAL/BALCÃO")
     return agendamento, None
@@ -325,10 +343,14 @@ def executar_algoritmo_caca_vagas(id_agendamento: int) -> bool:
     agendamento = db.session.get(Agendamentos, id_agendamento)
     if not agendamento:
         print(f"⚠️ [MOTOR CENTRAL] Agendamento {id_agendamento} não encontrado. A verificar fila de espera...")
-        Agendamentos.query.filter_by(status=STATUS_RECUSADO_CICLO).update(
-            {Agendamentos.status: STATUS_ATIVO}
-        )
-        db.session.commit()
+        try:
+            Agendamentos.query.filter_by(status=STATUS_RECUSADO_CICLO).update(
+                {Agendamentos.status: STATUS_ATIVO}
+            )
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            print("⚠️ [MOTOR CENTRAL] Reativação abortada: slot já ocupado por outra marcação.")
         return False
 
     if agendamento.status != STATUS_ATIVO:
@@ -370,7 +392,9 @@ def _vaga_muito_proxima(data: str, hora: str) -> bool:
 
 
 def _libertar_vaga(agendamento: Agendamentos) -> None:
-    if agendamento.status == STATUS_ATIVO:
+    """Liberta a vaga para o público. Uma vaga_reservada volta a cancelado
+    quando o ciclo de proposta termina sem novo candidato."""
+    if agendamento.status in (STATUS_ATIVO, STATUS_VAGA_RESERVADA):
         agendamento.status = STATUS_CANCELADO
         db.session.commit()
 
@@ -395,7 +419,13 @@ def _propor_proximo_cliente(id_agendamento: int, data_cancelada: str,
     cliente_alvo = candidatos[0]
     print(f"🚀 [MOTOR CENTRAL] Cliente prioritário detetado: {cliente_alvo.nome}")
 
+    # A vaga cancelada fica RESERVADA (não aparece no site) até o cliente decidir.
+    vaga = db.session.get(Agendamentos, id_agendamento)
+    if vaga is not None:
+        vaga.status = STATUS_VAGA_RESERVADA
+
     cliente_alvo.status = STATUS_EM_PROPOSTA
+    cliente_alvo.vaga_alvo_id = id_agendamento
     db.session.commit()
 
     _enviar_convite(cliente_alvo, data_cancelada, hora_cancelada, barbeiro_cancelado)
@@ -445,6 +475,7 @@ def verificar_timeout_caca_vagas(id_cliente: int, id_vaga_cancelada: int, app_in
 
         # 'recusado_ciclo' faz o motor saltar este cliente apenas neste ciclo
         cliente.status = STATUS_RECUSADO_CICLO
+        cliente.vaga_alvo_id = None
         db.session.commit()
 
         whatsapp.enviar_texto(
@@ -519,15 +550,21 @@ def _extrair_telemovel_remetente(dados_webhook: dict) -> str:
 def _processar_recusa(cliente_alvo: Agendamentos) -> dict:
     print(f"❌ [WEBHOOK] O cliente {cliente_alvo.nome} recusou a vaga de imediato. A passar ao próximo...")
 
-    vaga_original = Agendamentos.query.filter_by(
-        hora=cliente_alvo.hora,
-        barbeiro=cliente_alvo.barbeiro,
-        status=STATUS_CANCELADO,
-    ).order_by(Agendamentos.data).first()
+    # A vaga alvo é identificada diretamente; fallback para o comportamento
+    # antigo (propostas criadas antes de existir vaga_alvo_id).
+    if cliente_alvo.vaga_alvo_id:
+        vaga_original = db.session.get(Agendamentos, cliente_alvo.vaga_alvo_id)
+    else:
+        vaga_original = Agendamentos.query.filter(
+            Agendamentos.hora == cliente_alvo.hora,
+            Agendamentos.barbeiro == cliente_alvo.barbeiro,
+            Agendamentos.status.in_((STATUS_CANCELADO, STATUS_VAGA_RESERVADA)),
+        ).order_by(Agendamentos.data).first()
 
     id_cliente_proposto = cliente_alvo.id
     cliente_alvo.status = STATUS_ATIVO
     cliente_alvo.canal = CANAL_RECUSADO
+    cliente_alvo.vaga_alvo_id = None
     db.session.commit()
 
     cancelar_job_timeout(id_cliente_proposto)
@@ -550,16 +587,20 @@ def _processar_recusa(cliente_alvo: Agendamentos) -> dict:
 
 def _processar_confirmacao(cliente_alvo: Agendamentos) -> tuple[dict, int]:
     try:
-        vaga_disponivel = Agendamentos.query.with_for_update().filter_by(
-            hora=cliente_alvo.hora,
-            barbeiro=cliente_alvo.barbeiro,
-            status=STATUS_CANCELADO,
-        ).order_by(Agendamentos.data).first()
+        query_vaga = Agendamentos.query.with_for_update().filter(
+            Agendamentos.hora == cliente_alvo.hora,
+            Agendamentos.barbeiro == cliente_alvo.barbeiro,
+            Agendamentos.status.in_((STATUS_CANCELADO, STATUS_VAGA_RESERVADA)),
+        )
+        if cliente_alvo.vaga_alvo_id:
+            query_vaga = query_vaga.filter(Agendamentos.id == cliente_alvo.vaga_alvo_id)
+        vaga_disponivel = query_vaga.order_by(Agendamentos.data).first()
 
         if not vaga_disponivel:
             # A vaga já foi preenchida no site público entretanto
             print("⏳ Bloqueado! A vaga já foi ocupada manualmente pelo barbeiro.")
             cliente_alvo.status = STATUS_ATIVO
+            cliente_alvo.vaga_alvo_id = None
             db.session.commit()
             return {"status": "Esgotado", "motivo": "A vaga de antecipação já foi preenchida ou o tempo expirou."}, 200
 
@@ -575,10 +616,23 @@ def _processar_confirmacao(cliente_alvo: Agendamentos) -> tuple[dict, int]:
         vaga_disponivel.canal = cliente_alvo.canal
         vaga_disponivel.status = STATUS_ATIVO
 
+        # Troca os tokens: o cliente que aceitou fica com um link funcional
+        # e o link antigo do cancelado deixa de resolver (status != ativo).
+        # Tokens temporários + flush garantem que nunca existem dois iguais.
+        token_vaga = vaga_disponivel.token_cancelamento
+        token_cliente = cliente_alvo.token_cancelamento
+        vaga_disponivel.token_cancelamento = f"tmpv{id_cliente_proposto}"
+        cliente_alvo.token_cancelamento = f"tmpc{id_cliente_proposto}"
+        db.session.flush()
+        vaga_disponivel.token_cancelamento = token_cliente
+        db.session.flush()
+        cliente_alvo.token_cancelamento = token_vaga
+
         # O horário antigo do cliente fica livre (cancelado) para reativar o ciclo
         cliente_alvo.status = STATUS_CANCELADO
         cliente_alvo.nome = None
         cliente_alvo.telemovel = None
+        cliente_alvo.vaga_alvo_id = None
 
         db.session.commit()
 

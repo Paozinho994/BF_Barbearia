@@ -34,9 +34,11 @@ STATUS_ATIVO = "ativo"
 STATUS_CANCELADO = "cancelado"
 STATUS_EM_PROPOSTA = "em_proposta"
 STATUS_RECUSADO_CICLO = "recusado_ciclo"
+# Vaga cancelada reservada enquanto um cliente prioritário decide (Caça-Vagas)
+STATUS_VAGA_RESERVADA = "vaga_reservada"
 
 # Estados que ocupam a vaga para efeitos de disponibilidade pública
-STATUS_OCUPA_VAGA = (STATUS_ATIVO, STATUS_EM_PROPOSTA)
+STATUS_OCUPA_VAGA = (STATUS_ATIVO, STATUS_EM_PROPOSTA, STATUS_VAGA_RESERVADA)
 
 # Regras do Caça-Vagas
 JANELA_SILENCIO = (22, 8)          # Convites congelados entre as 22h e as 08h
