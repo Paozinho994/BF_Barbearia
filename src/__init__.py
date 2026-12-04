@@ -55,14 +55,14 @@ def create_app() -> Flask:
     db.init_app(app)
     csrf.init_app(app)
 
-    from src.rotas.cliente import cliente_bp
+    from src.rotas.cliente import cliente_bp, confirmar_antecipacao
     from src.rotas.admin import admin_bp
     from src.services import whatsapp
 
     app.register_blueprint(cliente_bp)
     app.register_blueprint(admin_bp, url_prefix="/admin")
     app.add_template_filter(whatsapp.nome_barbeiro, "nome_barbeiro")
-    csrf.exempt("cliente.confirmar_antecipacao")
+    csrf.exempt(confirmar_antecipacao)
 
     with app.app_context():
         db.create_all()
