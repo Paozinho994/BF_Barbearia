@@ -1,118 +1,159 @@
-# 💈 BF Barbearia - Smart SaaS Scheduling & Autonomous Spot-Recovery System
- 
-🌐 **Live Application URL:** [https://bf-barbearia.onrender.com/](https://bf-barbearia.onrender.com/)
+# 💈 BF Barbearia — Smart Scheduling & Autonomous Spot-Recovery System
 
-This repository contains the full enterprise-ready ecosystem for **BF Barbearia**, a multi-tiered SaaS platform designed to completely automate barbershop scheduling, eliminate no-shows, and optimize slot utilization. 
+🌐 **Live Application (Production):** [https://bf-barbearia.onrender.com/](https://bf-barbearia.onrender.com/)
+🌐 **Development Environment:** [https://bf-barbearia-dev.onrender.com/](https://bf-barbearia-dev.onrender.com/)
 
-By operating via a direct local interface with the **Evolution API**, this system achieves **absolute zero message cost**, completely bypassing Meta's official WhatsApp Business API messaging fees. It features an autonomous backend engine that drives reactive queue manipulation to rescue cancelled slots in real time.
-
----
-
-## 🚀 Core Features & Advanced Algorithms
-
-### 1. The Spot-Recovery Engine ("Caça-Vagas")
-When a booked slot is cancelled via the customer UI or administrative dashboard, a background transactional worker wakes up. 
-* It scans the PostgreSQL database chronologically to find clients booked for identical time slots in future dates.
-* It selects the most optimal candidates and triggers sequential, time-limited (30-minute window) invitations via WhatsApp.
-* It utilizes a stateful cascade state machine (`active` ➔ `em_proposta` ➔ `ativo` / `caça_vagas_recusado`) to move through the queue autonomously if a user rejects the offer or times out.
-
-### 2. Multi-Tenant Concurrency Control (Anti-Overbooking)
-To prevent double-booking when the autonomous WhatsApp engine and manual reception desk interact simultaneously:
-* The system injects a strict database-level row lock using SQLAlchemy's `.with_for_update()`.
-* The target PostgreSQL row is locked for the duration of the "YES" confirmation transaction block, forcing concurrent reads into a thread-safe queue.
-
-### 3. Passwordless Tokenized Cancellations
-* Eliminates the barrier of user logins and passwords. 
-* Cancellations are authorized via dynamic, cryptographically secure URL tokens generated using `secrets.token_urlsafe(16)`.
-* This completely eliminates resource-scanning vulnerabilities (sequential ID scraping) and complies with modern privacy-first architectures.
-
-### 4. Smart Calendar Engine & Load Balancing
-* **Time-Gated Guard**: Prevents historical scheduling by cross-referencing timestamps with `Europe/Lisbon` timezone constraints.
-* **Workload Balancer**: Features a dynamic routing algorithm that distributes appointments equally among available staff when the client selects "Any Barber (Fastest)".
+Full-stack ecosystem for **BF Barbearia**, a barbershop scheduling platform that automates appointment management, eliminates no-shows, and recovers cancelled slots in real time. By integrating directly with **Evolution API** (unofficial WhatsApp), the system achieves **zero per-message cost**, bypassing Meta's official WhatsApp Business API fees.
 
 ---
 
-## 🛠️ Technological Stack
+## 🚀 Core Features
 
-* **Backend & Business Logic**: Python (Flask via the *Application Factory* design pattern)
-* **Database Layer & Schema Migrations**: Remote PostgreSQL (Production) / Ephemeral cloud PostgreSQL mapped via Prisma Data Platform / Flask-SQLAlchemy
-* **Async Engine**: APScheduler (`BackgroundScheduler`) managing concurrent temporal threads
-* **Messaging Middleware**: Evolution API v2 (Node.js / Express Architecture)
-* **Frontend**: HTML5, CSS3, Vanilla JavaScript (Asynchronous requests via Fetch API / DOM manipulation)
+### 1. Spot-Recovery Engine ("Caça-Vagas")
+When a slot is freed — via customer cancellation, admin action, **or rescheduling** — a background engine wakes up:
+
+* Scans `agendamentos` chronologically for clients booked in the same time slot on future dates.
+* Sends sequential, time-limited (30-minute) WhatsApp invitations to the best candidates.
+* Uses a stateful cascade (`ativo` → `em_proposta` → `vaga_reservada` → `ativo` / `recusado_ciclo` / `cancelado`) to walk the queue autonomously on rejection or timeout.
+* Rescheduling creates a "ghost" cancelled record for the freed slot, so the engine treats it exactly like a cancellation.
+
+### 2. Anti-Overbooking (Concurrency Control)
+* A **partial unique index** (`uq_slot_ocupado`) on `(data, hora, barbeiro)` guarantees at the database level that no two occupying statuses (`ativo`, `em_proposta`, `vaga_reservada`) share a slot — race conditions are impossible even under concurrent writes.
+* During "SIM" confirmation, the target row is locked with SQLAlchemy's `.with_for_update()` inside the transaction.
+
+### 3. Passwordless Tokenized Self-Service
+* No logins for customers: cancellations, reschedules and status checks run through cryptographically secure URL tokens (`secrets.token_urlsafe(16)`).
+* Immune to sequential-ID scraping; privacy-first by design.
+
+### 4. Smart Calendar & Load Balancing
+* **Time-gated guard**: rejects past dates and closed days (Sundays) using `Europe/Lisbon` timezone.
+* **Workload balancer**: the "Any Barber (Fastest)" option distributes appointments evenly across available barbers.
+
+### 5. Admin Panel
+* Session-authenticated dashboard (`/admin`) with today's agenda, manual walk-in booking, one-click Caça-Vagas trigger, and a recovered-revenue report.
 
 ---
 
-## 📦 Microservices Architecture
+## 🛠️ Tech Stack
 
-The system operates across a distributed multi-runtime environment:
-1. **Flask Application (Production Port)**: Handles HTTP routing, core business constraints, Jinja2 template compiling, and database transactional updates.
-2. **Evolution API Microservice (Port 8080)**: An independent Node.js REST API handling raw WhatsApp socket management, mimicking human interaction behaviors (such as automated typing delay statuses) to prevent carrier anti-spam bans.
+* **Backend**: Python 3.12, Flask (Application Factory pattern), Flask-SQLAlchemy, Flask-WTF (CSRF)
+* **Database**: PostgreSQL on Render — `bf_barbearia_1rs3` (production), `bf_barbearia_dev` (development); SQLite fallback for local tests
+* **Scheduler**: APScheduler `BackgroundScheduler` (daily 08:00 reminders + Caça-Vagas timeouts)
+* **Messaging**: Evolution API v2 (Node.js/Express) via REST — WhatsApp Web protocol
+* **Frontend**: HTML5, CSS3, Vanilla JS (Fetch API)
+* **Tests**: pytest suite covering services, routes and the Caça-Vagas engine
 
 ---
 
-## 🔧 Local Environment Installation
+## 🏗️ Architecture
 
-### 1. Prerequisites
-*   Python 3.10+
-*   Node.js v20+
+Two runtimes, one database:
 
-### 2. CSetup the Flask Backend
+1. **Flask app** (gunicorn on Render): HTTP routing, business logic, Jinja2 templates, PostgreSQL persistence.
+2. **Evolution API** (Node.js, port 8080): WhatsApp socket management, message delivery, webhook emission.
+
+In production both run on Render; the Flask webhook endpoint `/webhook/confirmar-antecipacao` receives SIM/NÃO replies forwarded by Evolution API, authenticated via `WEBHOOK_TOKEN` query param + `hmac.compare_digest`.
+
+---
+
+## 🔧 Local Development Setup
+
+### Prerequisites
+* Python 3.12+ (venv recommended)
+* Node.js 20+ (only for Evolution API)
+* PostgreSQL (local or Render) — or rely on the SQLite fallback
+* ngrok (for WhatsApp webhook tunneling in dev)
+
+### 1. Flask Backend
 ```bash
-# Clone the repository
-git clone https://github.com
+git clone https://github.com/Paozinho994/BF_Barbearia.git
 cd BF_Barbearia
-
-# Checkout the development branch
 git checkout dev
 
-# Initialize virtual environment
 python -m venv .venv
-source .venv/bin/activate  # On Windows use: .venv\Scripts\activate
-
-# Install required dependencies
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 3. Environment Configuration
-Create a `.env` file in the root directory of the application:
+### 2. Environment Variables
+Create `.env` in the project root:
+
 ```env
 # Flask Core
 FLASK_SECRET_KEY=your_secure_session_key_here
+FLASK_DEBUG=1
 
-# Database URIs
-DATABASE_URL=postgresql://user:password@host:port/dbname
-DATABASE_PRIVATE_URL=postgresql://user:password@internal-host:port/dbname
+# Database (Render Postgres — dev uses bf_barbearia_dev, prod uses bf_barbearia_1rs3)
+DATABASE_URL=postgresql://user:password@host:5432/dbname
 
-# Microservice Integrations
-EVOLUTION_API_URL=https://ngrok-free.dev
-AUTHENTICATION_API_KEY=your_shared_evolution_api_key
+# Evolution API (WhatsApp gateway)
+EVOLUTION_API_URL=https://your-static-domain.ngrok-free.dev
+EVOLUTION_API_KEY=your_evolution_api_key
 
-# Webhook Protections
-WEBHOOK_TOKEN=your_secure_hmac_handshake_token
-URL_PUBLICO_SaaS=https://onrender.com
+# Webhook security (must match the token configured in Evolution API)
+WEBHOOK_TOKEN=your_secure_random_token
+
+# Public base URL used in WhatsApp links (cancel/reschedule)
+URL_PUBLICO_SaaS=https://bf-barbearia-dev.onrender.com
 ```
 
-### 4. Database Initialization
+> **Note:** `DATABASE_URL` is the only database variable the app reads. If unset, it falls back to `sqlite:///bf_barbearia_fallback.db` — fine for quick local runs, but data is ephemeral on Render (container filesystem).
+
+### 3. Run
 ```bash
-# Push schema schemas and validate tables
-npx prisma db push --schema=./prisma/postgresql-schema.prisma
-python app.py
+flask run            # or: python app.py
 ```
-The site will spin up locally on `http://127.0.0.1:5000`.
+The app creates all tables automatically on startup (`db.create_all()`).
+
+### 4. Evolution API (separate repo/folder)
+```bash
+cd ~/evolution-api
+npm install
+npx prisma db generate
+npx prisma db push --schema ./prisma/postgresql-schema.prisma   # shares the same Postgres instance
+npm run dev:server    # listens on :8080
+```
+
+### 5. ngrok Tunnel (dev only)
+```bash
+ngrok http 8080       # with a reserved static domain configured in ngrok.yml
+```
+Point `EVOLUTION_API_URL` and the Evolution API webhook settings to the static ngrok domain so WhatsApp replies reach your local Flask via the tunnel.
+
+### 6. Tests
+```bash
+pytest -q
+```
+Tests run against a temporary SQLite DB with WhatsApp calls mocked — no external services needed.
 
 ---
 
-## 🔐 Implemented Security Measures (Audit Compliance)
+## 🚀 Deployment (Render)
 
-The architecture strictly complies with standard web vulnerability mitigation practices:
-* **XSS Eradication**: All text displays were migrated out of raw python strings into strict, auto-escaped Jinja2 blocks.
-* **Timing Attack Hardening**: Administrative and webhook routing keys are evaluated via `secrets.compare_digest` to prevent byte-by-byte timing attacks on string variables.
-* **CSRF Mitigation**: Global application protection is governed by `Flask-WTF`. Asynchronous JavaScript actions inject the security signing via the `X-CSRFToken` header.
-* **Cookie Isolation**: Session storage cookies are hardened with strict production parameters: `HttpOnly=True`, `Secure=True`, and `SameSite='Lax'`.
-* **Webhook Signature Validation**: The endpoint `/webhook/confirmar-antecipacao` runs a secure token comparison, immediately blocking arbitrary wildcards or spoofed network inputs.
+| Service | Branch | Database | URL |
+|---|---|---|---|
+| `BF_Barbearia` (main) | `main` | `bf_barbearia_1rs3` | bf-barbearia.onrender.com |
+| `BF_Barbearia-Dev` | `dev` | `bf_barbearia_dev` | bf-barbearia-dev.onrender.com |
+
+* Push to `dev` → auto-deploys to the dev service; merge `dev` → `main` for production.
+* Both services share the same Render Postgres instance (`dpg-...-a`) but use **separate databases** — test data never touches production.
+* `Procfile`: `web: gunicorn app:app`
+
+> ⚠️ **Render free tier spins down after ~15 min of inactivity.** APScheduler jobs (Caça-Vagas timeouts, 08:00 reminders) are in-memory and are lost on sleep/restart. Keep this in mind when testing time-based flows.
+
+---
+
+## 🔐 Security Measures
+
+* **CSRF**: Global protection via Flask-WTF; the webhook endpoint is explicitly exempted (`csrf.exempt` on the view function).
+* **Webhook auth**: `WEBHOOK_TOKEN` validated with `hmac.compare_digest` (timing-attack safe).
+* **Session cookies**: `HttpOnly`, `Secure`, `SameSite=Lax`.
+* **Tokens**: `secrets.token_urlsafe(16)` for all customer-facing links; `unique=True` + `nullable=False` at DB level.
+* **Race safety**: partial unique index + `with_for_update()` on confirmation.
+* **Input escaping**: all user data rendered through auto-escaped Jinja2 templates.
 
 ---
 
 ## 📄 License
 
-This software ecosystem is open-source, licensed under the **MIT License**.
+MIT License.
