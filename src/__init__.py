@@ -33,6 +33,9 @@ def _iniciar_scheduler(app: Flask) -> None:
     if not scheduler.running:
         scheduler.start()
     app.config["SCHEDULER_INICIADO"] = True
+    import apscheduler
+    print(f"🔧 [SCHEDULER] APScheduler v{apscheduler.__version__}, "
+          f"running={scheduler.running}, jobs={len(scheduler.get_jobs())}")
 
 
 def create_app() -> Flask:

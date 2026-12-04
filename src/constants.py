@@ -43,7 +43,7 @@ STATUS_OCUPA_VAGA = (STATUS_ATIVO, STATUS_EM_PROPOSTA, STATUS_VAGA_RESERVADA)
 # Regras do Caça-Vagas
 JANELA_SILENCIO = (22, 8)          # Convites congelados entre as 22h e as 08h
 MARGEM_ANTECEDENCIA_MINUTOS = 30   # Vagas a menos de 30 min não disparam convites
-TIMEOUT_CACA_VAGAS_MINUTOS = 30   # Tempo que o cliente tem para responder SIM/NÃO
+TIMEOUT_CACA_VAGAS_MINUTOS = 2    # Tempo que o cliente tem para responder SIM/NÃO
 CANAL_RECUSADO = "caça_vagas_recusado"
 
 # Dias da semana em que a barbearia está fechada (weekday(): 0=Seg ... 6=Dom)
