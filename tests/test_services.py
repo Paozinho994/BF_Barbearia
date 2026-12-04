@@ -382,6 +382,32 @@ class TestReagendar:
             })
             assert erro is None
 
+    def test_reagendar_dispara_caca_vagas(self, app):
+        """Regressão: o slot antigo fica livre e o motor propõe a antecipação
+        a um cliente prioritário, tal como num cancelamento."""
+        with app.app_context():
+            ag = criar_agendamento_direto()  # proxima_terca(), 10:00, barbeiro_1
+            proximo = criar_agendamento_direto(
+                data=proxima_terca(14), hora="10:00", barbeiro="barbeiro_1",
+                nome="Prioritario", telemovel="911111111",
+            )
+            ag, erro = agendamentos.reagendar_agendamento(ag.token_cancelamento, {
+                "data": proxima_terca(21), "hora": "15:00", "barbeiro": "barbeiro_2",
+            })
+            assert erro is None
+
+            # O cliente prioritário foi proposto para o slot libertado
+            db.session.refresh(proximo)
+            assert proximo.status == STATUS_EM_PROPOSTA
+
+            # Existe um registo fantasma no slot antigo, reservado para a proposta
+            fantasma = Agendamentos.query.filter_by(
+                data=proxima_terca(), hora="10:00", barbeiro="barbeiro_1",
+            ).first()
+            assert fantasma is not None
+            assert fantasma.id != ag.id
+            assert fantasma.status == STATUS_VAGA_RESERVADA
+
     def test_rejeita_reagendar_para_dia_fechado(self, app):
         with app.app_context():
             ag = criar_agendamento_direto()

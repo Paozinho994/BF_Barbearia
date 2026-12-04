@@ -271,6 +271,21 @@ def reagendar_agendamento(token: str, dados: dict):
                                                   excluir_id=agendamento.id):
         return None, _erro("Este horário acabou de ser preenchido por outro cliente há poucos segundos.")
 
+    # O slot antigo fica livre: criamos um registo "fantasma" cancelado que
+    # representa a vaga libertada, para o motor Caça-Vagas o tratar como
+    # qualquer cancelamento (reservar, propor, reciclar no SIM ou libertar).
+    fantasma = Agendamentos(
+        data=agendamento.data,
+        hora=agendamento.hora,
+        barbeiro=agendamento.barbeiro,
+        nome=agendamento.nome,
+        telemovel=agendamento.telemovel,
+        servico=agendamento.servico,
+        canal=agendamento.canal,
+        status=STATUS_CANCELADO,
+    )
+    db.session.add(fantasma)
+
     agendamento.data = data
     agendamento.hora = hora
     agendamento.barbeiro = barbeiro_final
@@ -284,6 +299,8 @@ def reagendar_agendamento(token: str, dados: dict):
     whatsapp.disparar_notificacao_inteligente(
         _dados_notificacao(agendamento), origem="REAGENDAMENTO"
     )
+
+    executar_algoritmo_caca_vagas(id_agendamento=fantasma.id)
     return agendamento, None
 
 
