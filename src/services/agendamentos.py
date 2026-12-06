@@ -477,6 +477,7 @@ def _agendar_timeout(id_cliente: int, id_vaga_cancelada: int) -> None:
             args=[id_cliente, id_vaga_cancelada, app_real],
             id=job_id,
             replace_existing=True,
+            misfire_grace_time=300,
         )
         print(f"🔧 [SCHEDULER] Job {job_id} agendado para {tempo_limite}. "
               f"Total jobs: {len(scheduler.get_jobs())}")
