@@ -71,6 +71,16 @@ def confirmar_antecipacao():
     payload, status = agendamentos.processar_resposta_canca_vagas(dados_webhook)
     return jsonify(payload), status
 
+@cliente_bp.route("/cron/verificar-timeouts")
+def cron_verificar_timeouts():
+    """Endpoint para cron externo: processa timeouts do Caça-Vagas expirados."""
+    token_recebido = request.args.get("token", "")
+    token_oficial = os.getenv("WEBHOOK_TOKEN", "")
+    if not token_oficial or not hmac.compare_digest(token_recebido, token_oficial):
+        return jsonify({"status": "erro", "motivo": "Não autorizado"}), 403
+    processados = agendamentos.verificar_timeouts_expirados()
+    return jsonify({"status": "ok", "timeouts_processados": processados})
+
 
 @cliente_bp.route("/cancelar_vaga/<string:token>", methods=["GET", "POST"])
 def cancelamento_publico(token: str):

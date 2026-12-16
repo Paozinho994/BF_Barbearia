@@ -47,6 +47,9 @@ class Agendamentos(db.Model):
     # ID da vaga cancelada que este cliente (em_proposta) pode antecipar
     vaga_alvo_id = db.Column(db.Integer, nullable=True)
 
+    # Momento em que a proposta Caça-Vagas foi enviada (base do lazy-expiry)
+    proposto_em = db.Column(db.DateTime, nullable=True)
+
     #Timestamp de Criação
     criado_em = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 

@@ -7,7 +7,7 @@ do webhook de respostas SIM/NÃO.
 
 import random
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytz
 from flask import current_app
@@ -357,6 +357,7 @@ def criar_marcacao_manual(dados: dict):
 
 def executar_algoritmo_caca_vagas(id_agendamento: int) -> bool:
     """Motor centralizado do Caça-Vagas. Devolve False se o agendamento não existir."""
+    verificar_timeouts_expirados()
     agendamento = db.session.get(Agendamentos, id_agendamento)
     if not agendamento:
         print(f"⚠️ [MOTOR CENTRAL] Agendamento {id_agendamento} não encontrado. A verificar fila de espera...")
@@ -443,6 +444,7 @@ def _propor_proximo_cliente(id_agendamento: int, data_cancelada: str,
 
     cliente_alvo.status = STATUS_EM_PROPOSTA
     cliente_alvo.vaga_alvo_id = id_agendamento
+    cliente_alvo.proposto_em = datetime.now(timezone.utc).replace(tzinfo=None)
     db.session.commit()
 
     _enviar_convite(cliente_alvo, data_cancelada, hora_cancelada, barbeiro_cancelado)
@@ -502,6 +504,7 @@ def verificar_timeout_caca_vagas(id_cliente: int, id_vaga_cancelada: int, app_in
         # 'recusado_ciclo' faz o motor saltar este cliente apenas neste ciclo
         cliente.status = STATUS_RECUSADO_CICLO
         cliente.vaga_alvo_id = None
+        cliente.proposto_em = None
         db.session.commit()
 
         whatsapp.enviar_texto(
@@ -522,6 +525,24 @@ def cancelar_job_timeout(id_cliente: int) -> None:
         scheduler.remove_job(f"timeout_caca_vagas_{id_cliente}")
     except Exception:
         pass
+
+def verificar_timeouts_expirados() -> int:
+    """Lazy-expiry: processa propostas Caça-Vagas cujo tempo limite já passou.
+    Independente do APScheduler - corre via cron externo ou atividade da app."""
+    agora_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    limite = agora_utc - timedelta(minutes=TIMEOUT_CACA_VAGAS_MINUTOS)
+    expirados = Agendamentos.query.filter(
+        Agendamentos.status == STATUS_EM_PROPOSTA,
+        Agendamentos.proposto_em.isnot(None),
+        Agendamentos.proposto_em <= limite,
+    ).all()
+    if not expirados:
+        return 0
+    app_real = current_app._get_current_object()
+    print(f"⏰ [LAZY-TIMEOUT] {len(expirados)} proposta(s) expirada(s) detetada(s).")
+    for cliente in expirados:
+        verificar_timeout_caca_vagas(cliente.id, cliente.vaga_alvo_id, app_real)
+    return len(expirados)
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +612,7 @@ def _processar_recusa(cliente_alvo: Agendamentos) -> dict:
     cliente_alvo.status = STATUS_ATIVO
     cliente_alvo.canal = CANAL_RECUSADO
     cliente_alvo.vaga_alvo_id = None
+    cliente_alvo.proposto_em = None
     db.session.commit()
 
     cancelar_job_timeout(id_cliente_proposto)
@@ -627,6 +649,7 @@ def _processar_confirmacao(cliente_alvo: Agendamentos) -> tuple[dict, int]:
             print("⏳ Bloqueado! A vaga já foi ocupada manualmente pelo barbeiro.")
             cliente_alvo.status = STATUS_ATIVO
             cliente_alvo.vaga_alvo_id = None
+            cliente_alvo.proposto_em = None
             db.session.commit()
             return {"status": "Esgotado", "motivo": "A vaga de antecipação já foi preenchida ou o tempo expirou."}, 200
 
@@ -659,6 +682,7 @@ def _processar_confirmacao(cliente_alvo: Agendamentos) -> tuple[dict, int]:
         cliente_alvo.nome = None
         cliente_alvo.telemovel = None
         cliente_alvo.vaga_alvo_id = None
+        cliente_alvo.proposto_em = None
 
         db.session.commit()
 

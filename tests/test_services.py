@@ -1,6 +1,6 @@
 """Testes unitários da lógica de serviços da BF Barbearia."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -485,6 +485,34 @@ class TestCacaVagas:
                 data=cancelado.data, hora="10:00", barbeiro="barbeiro_1"))
             assert ag is None
             assert erro["status"] == 400
+
+    def test_lazy_expiry_processa_proposta_expirada(self, app):
+        """Regressão: verificar_timeouts_expirados apanha propostas cujo
+        proposto_em + TIMEOUT já passou, sem depender do APScheduler."""
+        with app.app_context():
+            from src.constants import TIMEOUT_CACA_VAGAS_MINUTOS
+            limite = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+                minutes=TIMEOUT_CACA_VAGAS_MINUTOS + 5
+            )
+            vaga = criar_agendamento_direto(status=STATUS_VAGA_RESERVADA, nome=None, telemovel=None)
+            expirado = criar_agendamento_direto(
+                data=proxima_terca(14), status=STATUS_EM_PROPOSTA,
+                nome="Expirado", telemovel="919999999",
+                vaga_alvo_id=vaga.id, proposto_em=limite,
+            )
+            fresco = criar_agendamento_direto(
+                data=proxima_terca(21), status=STATUS_EM_PROPOSTA,
+                nome="Fresco", telemovel="918888888",
+                vaga_alvo_id=vaga.id,
+                proposto_em=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+            processados = agendamentos.verificar_timeouts_expirados()
+            assert processados == 1
+            db.session.refresh(expirado)
+            db.session.refresh(fresco)
+            assert expirado.status == STATUS_RECUSADO_CICLO
+            assert expirado.proposto_em is None
+            assert fresco.status == STATUS_EM_PROPOSTA
 
 
 class TestWebhookCancaVagas:
