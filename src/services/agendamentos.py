@@ -471,26 +471,19 @@ def _agendar_timeout(id_cliente: int, id_vaga_cancelada: int) -> None:
     app_real = current_app._get_current_object()
 
     job_id = f"timeout_caca_vagas_{id_cliente}"
-    try:
-        scheduler.add_job(
-            verificar_timeout_caca_vagas,
-            trigger="date",
-            run_date=tempo_limite,
-            args=[id_cliente, id_vaga_cancelada, app_real],
-            id=job_id,
-            replace_existing=True,
-            misfire_grace_time=300,
-        )
-        print(f"🔧 [SCHEDULER] Job {job_id} agendado para {tempo_limite}. "
-              f"Total jobs: {len(scheduler.get_jobs())}")
-    except Exception as e:
-        print(f"❌ [SCHEDULER] FALHA ao agendar {job_id}: {e}")
-        raise
+    scheduler.add_job(
+        verificar_timeout_caca_vagas,
+        trigger="date",
+        run_date=tempo_limite,
+        args=[id_cliente, id_vaga_cancelada, app_real],
+        id=job_id,
+        replace_existing=True,
+        misfire_grace_time=300,
+    )
 
 
 def verificar_timeout_caca_vagas(id_cliente: int, id_vaga_cancelada: int, app_instancia) -> None:
     """Retaguarda: corre se o cliente ignorar o convite durante o tempo limite."""
-    print(f"⏰ [TIMEOUT] Job disparou para cliente {id_cliente} (vaga {id_vaga_cancelada})")
     with app_instancia.app_context():
         cliente = db.session.get(Agendamentos, id_cliente)
 
@@ -501,8 +494,9 @@ def verificar_timeout_caca_vagas(id_cliente: int, id_vaga_cancelada: int, app_in
 
         print(f"⏳ [TIMEOUT {TIMEOUT_CACA_VAGAS_MINUTOS} MIN] O cliente {cliente.nome} não respondeu. A libertar vaga...")
 
-        # 'recusado_ciclo' faz o motor saltar este cliente apenas neste ciclo
-        cliente.status = STATUS_RECUSADO_CICLO
+        # Mantém a marcação original; canal=recusado exclui o cliente de futuras propostas
+        cliente.status = STATUS_ATIVO
+        cliente.canal = CANAL_RECUSADO
         cliente.vaga_alvo_id = None
         cliente.proposto_em = None
         db.session.commit()

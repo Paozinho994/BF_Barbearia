@@ -510,7 +510,8 @@ class TestCacaVagas:
             assert processados == 1
             db.session.refresh(expirado)
             db.session.refresh(fresco)
-            assert expirado.status == STATUS_RECUSADO_CICLO
+            assert expirado.status == STATUS_ATIVO
+            assert expirado.canal == CANAL_RECUSADO
             assert expirado.proposto_em is None
             assert fresco.status == STATUS_EM_PROPOSTA
 
@@ -613,7 +614,7 @@ class TestWebhookCancaVagas:
 
 
 class TestTimeoutCacaVagas:
-    def test_cliente_em_proposta_vira_recusado(self, app):
+    def test_cliente_em_proposta_mantem_marcacao(self, app):
         with app.app_context():
             # Tal como em produção: o timeout recebe o ID da vaga cancelada real
             vaga = criar_agendamento_direto(
@@ -626,7 +627,8 @@ class TestTimeoutCacaVagas:
             )
             agendamentos.verificar_timeout_caca_vagas(cliente.id, vaga.id, app)
             db.session.refresh(cliente)
-            assert cliente.status == STATUS_RECUSADO_CICLO
+            assert cliente.status == STATUS_ATIVO
+            assert cliente.canal == CANAL_RECUSADO
 
     def test_cliente_ativo_nao_e_afetado(self, app):
         with app.app_context():
@@ -653,7 +655,8 @@ class TestTimeoutCacaVagas:
             agendamentos.verificar_timeout_caca_vagas(cliente.id, vaga.id, app)
             db.session.refresh(vaga)
             db.session.refresh(cliente)
-            assert cliente.status == STATUS_RECUSADO_CICLO
+            assert cliente.status == STATUS_ATIVO
+            assert cliente.canal == CANAL_RECUSADO
             assert vaga.status == STATUS_CANCELADO
             assert not agendamentos._horario_ocupado(
                 vaga.data, vaga.hora, vaga.barbeiro)
