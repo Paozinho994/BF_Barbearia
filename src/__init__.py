@@ -3,7 +3,6 @@ from flask import Flask
 from dotenv import load_dotenv
 from flask_sqlalchemy import SQLAlchemy
 from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
 from flask_wtf.csrf import CSRFProtect
 
 # Carrega as variáveis de ambiente do ficheiro .env global
@@ -13,27 +12,11 @@ csrf = CSRFProtect()
 scheduler = BackgroundScheduler(timezone="Europe/Lisbon")
 
 
-def _executar_lembretes(app_instancia):
-    """Corre os lembretes matinais dentro do contexto da app."""
-    with app_instancia.app_context():
-        from src.services.lembretes import lembretes_matinais
-        lembretes_matinais()
-
-
-def _iniciar_scheduler(app: Flask) -> None:
-    """Agenda a rotina diária das 08:00 e arranca o scheduler."""
+def _iniciar_scheduler() -> None:
+    """Arranca o scheduler (retaguarda dos timeouts Caça-vagas)."""
     scheduler.remove_all_jobs()
-    scheduler.add_job(
-        _executar_lembretes,
-        trigger=CronTrigger(hour=8, minute=0, second=0),
-        id="lembretes_diarios_08am",
-        args=[app],
-        replace_existing=True,
-    )
     if not scheduler.running:
         scheduler.start()
-    app.config["SCHEDULER_INICIADO"] = True
-
 
 def create_app() -> Flask:
     """Factory function para inicializar e configurar a aplicação Flask."""
@@ -67,5 +50,5 @@ def create_app() -> Flask:
     with app.app_context():
         db.create_all()
 
-    _iniciar_scheduler(app)
+    _iniciar_scheduler()
     return app

@@ -4,7 +4,7 @@ import hmac
 import os
 from datetime import datetime
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for, abort
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, url_for, abort
 
 from src.constants import HORARIOS
 from src.services import agendamentos, whatsapp
@@ -71,6 +71,7 @@ def confirmar_antecipacao():
     payload, status = agendamentos.processar_resposta_canca_vagas(dados_webhook)
     return jsonify(payload), status
 
+
 @cliente_bp.route("/cron/verificar-timeouts")
 def cron_verificar_timeouts():
     """Endpoint para cron externo: processa timeouts do Caça-Vagas expirados."""
@@ -80,6 +81,19 @@ def cron_verificar_timeouts():
         return jsonify({"status": "erro", "motivo": "Não autorizado"}), 403
     processados = agendamentos.verificar_timeouts_expirados()
     return jsonify({"status": "ok", "timeouts_processados": processados})
+
+
+@cliente_bp.route("/cron/lembretes")
+def cron_lembretes():
+    """Endpoint para cron externo: lembretes matinais das 08:00."""
+    token_recebido = request.args.get("token", "")
+    token_oficial = os.getenv("WEBHOOK_TOKEN", "")
+    if not token_oficial or not hmac.compare_digest(token_recebido, token_oficial):
+        return jsonify({"status": "erro", "motivo": "Não autorizado"}), 403
+    with current_app.app_context():
+        from src.services.lembretes import lembretes_matinais
+        lembretes_matinais()
+    return jsonify({"status": "ok"})
 
 
 @cliente_bp.route("/cancelar_vaga/<string:token>", methods=["GET", "POST"])
