@@ -95,7 +95,7 @@
                         {% endif %}
 
                         <!-- Canal de Notificação Ativo -->
-                        {% if agendamento.canal == 'whatsapp' %}
+                        {% if agendamento.canal != 'nenhum' %}
                             <span class="badge-whatsapp">📱 WhatsApp</span>
                         {% else %}
                             <span class="badge-whatsapp" style="background-color: #f3f4f6; color: #6b7280;">🔕 Alerta Inativo</span>

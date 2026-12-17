@@ -18,8 +18,10 @@ def lembretes_matinais() -> None:
     try:
         _repor_estado_diario()
 
-        agendamentos_hoje = Agendamentos.query.filter_by(
-            data=hoje_str, status=STATUS_ATIVO
+        agendamentos_hoje = Agendamentos.query.filter(
+            Agendamentos.data == hoje_str,
+            Agendamentos.status == STATUS_ATIVO,
+            Agendamentos.canal != "nenhum",
         ).all()
 
         if not agendamentos_hoje:
